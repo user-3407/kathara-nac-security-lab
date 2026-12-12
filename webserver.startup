@@ -1,0 +1,22 @@
+#!/bin/bash
+set -e
+
+ip addr replace 10.11.10.2/24 dev eth0
+ip route replace default via 10.11.10.1 dev eth0
+printf "nameserver 10.11.10.53\n" > /etc/resolv.conf
+
+mkdir -p /etc/nginx/conf.d /etc/nginx/certs
+if [ -f /shared/pqc.conf ]; then
+  cp /shared/pqc.conf /etc/nginx/conf.d/pqc.conf
+fi
+
+if [ ! -f /etc/nginx/certs/server.crt ] || [ ! -f /etc/nginx/certs/server.key ]; then
+  openssl req -x509 -nodes -newkey rsa:2048 -days 365 \
+    -keyout /etc/nginx/certs/server.key \
+    -out /etc/nginx/certs/server.crt \
+    -subj "/CN=webserver.kathara.lab"
+  chmod 600 /etc/nginx/certs/server.key
+  chmod 644 /etc/nginx/certs/server.crt
+fi
+
+nginx -t && (service nginx start || nginx)

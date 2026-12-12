@@ -1,0 +1,206 @@
+#!/bin/sh
+echo "Content-Type: text/html; charset=utf-8"
+echo ""
+
+HOSTS_FILE="/tmp/luci_dns.hosts"
+LEASE_FILE="/tmp/dnsmasq.leases"
+mkdir -p /var/run /tmp
+touch "$HOSTS_FILE" "$LEASE_FILE"
+
+urldecode() {
+printf '%b' "$(echo "$1" | sed 's/+/ /g; s/%\([0-9A-Fa-f][0-9A-Fa-f]\)/\\x\1/g')"
+}
+
+start_dnsmasq_clean() {
+touch "$HOSTS_FILE" "$LEASE_FILE"
+for p in /var/run/dnsmasq.pid /run/dnsmasq.pid; do
+if [ -f "$p" ]; then
+  oldpid=$(cat "$p" 2>/dev/null)
+  [ -n "$oldpid" ] && kill "$oldpid" 2>/dev/null || true
+fi
+done
+pkill -f "/usr/sbin/dnsmasq" 2>/dev/null || true
+sleep 1
+/usr/sbin/dnsmasq \
+--bind-interfaces \
+--except-interface=lo \
+--interface=eth0.10 \
+--interface=eth0.20 \
+--interface=eth0.30 \
+--interface=eth0.40 \
+--listen-address=10.11.10.1 \
+--listen-address=10.11.20.1 \
+--listen-address=10.11.30.1 \
+--listen-address=10.11.40.1 \
+--dhcp-range=eth0.10,10.11.10.100,10.11.10.200,12h \
+--dhcp-range=eth0.20,10.11.20.100,10.11.20.200,12h \
+--dhcp-range=eth0.30,10.11.30.100,10.11.30.200,12h \
+--dhcp-range=eth0.40,10.11.40.100,10.11.40.200,12h \
+--dhcp-option=eth0.10,option:router,10.11.10.1 \
+--dhcp-option=eth0.20,option:router,10.11.20.1 \
+--dhcp-option=eth0.30,option:router,10.11.30.1 \
+--dhcp-option=eth0.40,option:router,10.11.40.1 \
+--dhcp-option=option:dns-server,8.8.8.8,1.1.1.1 \
+--addn-hosts="$HOSTS_FILE" \
+--dhcp-leasefile="$LEASE_FILE" \
+--pid-file=/var/run/dnsmasq.pid >/tmp/dnsmasq.err 2>&1 || true
+sleep 1
+}
+
+MSG=""
+if [ "$REQUEST_METHOD" = "POST" ] && [ -n "$CONTENT_LENGTH" ]; then
+BODY=$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
+DEL_HOST=$(echo "$BODY" | tr '&' '\n' | sed -n 's/^del_host=//p' | head -n 1)
+DEL_HOST=$(urldecode "$DEL_HOST" | tr -cd 'A-Za-z0-9.-')
+ACTION=$(echo "$BODY" | tr '&' '\n' | sed -n 's/^action=//p' | head -n 1)
+ACTION=$(urldecode "$ACTION")
+
+if [ -n "$DEL_HOST" ]; then
+grep -v "[[:space:]]${DEL_HOST}\$" "$HOSTS_FILE" > /tmp/hosts.tmp 2>/dev/null || true
+cat /tmp/hosts.tmp > "$HOSTS_FILE"
+rm -f /tmp/hosts.tmp
+start_dnsmasq_clean
+MSG="Deleted ${DEL_HOST} and reloaded dnsmasq."
+elif [ "$ACTION" = "save_apply" ]; then
+start_dnsmasq_clean
+if ps aux | grep -q "[d]nsmasq"; then
+  MSG="Configuration applied: dnsmasq is running."
+else
+  MSG="dnsmasq failed to start: $(tr '\n' ' ' < /tmp/dnsmasq.err 2>/dev/null)"
+fi
+else
+RAW_HOST=$(echo "$BODY" | tr '&' '\n' | sed -n 's/^hostname=//p' | head -n 1)
+RAW_IP=$(echo "$BODY" | tr '&' '\n' | sed -n 's/^ip=//p' | head -n 1)
+HOST_VAL=$(urldecode "$RAW_HOST" | tr -cd 'A-Za-z0-9.-')
+IP_VAL=$(urldecode "$RAW_IP" | tr -cd '0-9.')
+if [ -n "$HOST_VAL" ] && [ -n "$IP_VAL" ]; then
+  grep -v "[[:space:]]${HOST_VAL}\$" "$HOSTS_FILE" > /tmp/hosts.tmp 2>/dev/null || true
+  printf "%s %s\n" "$IP_VAL" "$HOST_VAL" >> /tmp/hosts.tmp
+  cat /tmp/hosts.tmp > "$HOSTS_FILE"
+  rm -f /tmp/hosts.tmp
+  start_dnsmasq_clean
+  if ps aux | grep -q "[d]nsmasq"; then
+    MSG="Added ${HOST_VAL} -> ${IP_VAL} and applied to dnsmasq."
+  else
+    MSG="Added ${HOST_VAL} -> ${IP_VAL}, but dnsmasq failed to start: $(tr '\n' ' ' < /tmp/dnsmasq.err 2>/dev/null)"
+  fi
+else
+  MSG="Error: please enter both a valid Hostname and IP address."
+fi
+fi
+fi
+
+DNS_RUNNING="no"
+if ps aux | grep -q "[d]nsmasq"; then
+DNS_RUNNING="yes"
+fi
+
+cat << HTML
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>firewall - Network DNS - LuCI</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; font-family: "Segoe UI", Arial, sans-serif; background: #f5f6f8; color: #333; }
+header { background: #3b4252; color: #fff; padding: 0 20px; display: flex; align-items: center; height: 42px; font-size: 14px; }
+.brand { font-weight: 700; margin-right: 28px; color: #fff; }
+.nav-item { margin-right: 18px; color: #d8dee9; text-decoration: none; }
+.nav-item.active { color: #fff; font-weight: 600; border-bottom: 2px solid #5e81ac; padding-bottom: 2px; }
+.container { max-width: 1120px; margin: 22px auto; background: #fff; border: 1px solid #dcdfe6; border-radius: 3px; padding: 20px 24px; }
+.subtabs { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid #e4e7ed; padding-bottom: 12px; margin-bottom: 16px; font-size: 13px; }
+.subtab { padding: 5px 10px; border-radius: 3px; background: #f2f4f7; color: #555; }
+.subtab.active { background: #0072bc; color: #fff; font-weight: 600; }
+.sec-tabs { display: flex; gap: 6px; margin-bottom: 14px; font-size: 13px; }
+.sec-tab { padding: 5px 12px; border: 1px solid #dcdfe6; border-radius: 3px; background: #fafafa; font-weight: 600; color: #0072bc; }
+.desc { font-size: 13px; color: #555; margin: 0 0 16px; }
+table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 13px; }
+th, td { border-bottom: 1px solid #ebeef5; padding: 9px 10px; text-align: left; }
+th { color: #606266; font-weight: 600; background: #fafbfc; }
+input[type="text"] { padding: 6px 8px; border: 1px solid #c0c4cc; border-radius: 3px; font-size: 13px; }
+button { padding: 6px 14px; border: 1px solid #c0c4cc; border-radius: 3px; background: #f5f7fa; color: #333; cursor: pointer; font-size: 13px; }
+button.primary { background: #0072bc; border-color: #0072bc; color: #fff; font-weight: 600; }
+button.danger { background: #fff; border-color: #f56c6c; color: #f56c6c; padding: 4px 10px; font-size: 12px; }
+.msg { background: #ecf5ff; border: 1px solid #b3d8ff; color: #00558c; padding: 9px 12px; border-radius: 3px; margin-bottom: 14px; font-size: 13px; }
+.footer-bar { display: flex; justify-content: space-between; align-items: center; margin-top: 20px; padding-top: 14px; border-top: 1px solid #e4e7ed; }
+.status-line { font-size: 12px; color: #666; }
+footer { max-width: 1120px; margin: 12px auto 24px; font-size: 12px; color: #888; display: flex; justify-content: space-between; }
+</style>
+</head>
+<body>
+<header>
+<span class="brand">firewall</span>
+<span class="nav-item">Status</span>
+<span class="nav-item">System</span>
+<span class="nav-item active">Network</span>
+<span class="nav-item">Log out</span>
+</header>
+<div class="container">
+<div class="subtabs">
+<span class="subtab">General</span>
+<span class="subtab">Cache</span>
+<span class="subtab">Devices &amp; Ports</span>
+<span class="subtab active">DNS Records</span>
+<span class="subtab">Filter</span>
+<span class="subtab">Forwards</span>
+<span class="subtab">Limits</span>
+<span class="subtab">Log</span>
+<span class="subtab">Resolv &amp; Hosts Files</span>
+<span class="subtab">IP Sets</span>
+</div>
+<div class="sec-tabs">
+<span class="sec-tab">Hostnames</span>
+<span class="sec-tab">SRV</span>
+<span class="sec-tab">MX</span>
+<span class="sec-tab">CNAME</span>
+<span class="sec-tab">DNS-RR</span>
+</div>
+<p class="desc">Hostnames are used to bind a domain name to an IP address. This setting is redundant for hostnames already configured with static leases, but it can be useful to rebind an FQDN.</p>
+HTML
+
+[ -n "$MSG" ] && printf '<div class="msg">%s</div>\n' "$MSG"
+
+cat << HTML
+<table>
+<thead>
+  <tr><th>Hostname</th><th>IP address</th><th>Actions</th></tr>
+</thead>
+<tbody>
+HTML
+
+while IFS=' ' read -r h_ip h_name rest; do
+[ -z "$h_ip" ] && continue
+[ -z "$h_name" ] && continue
+printf '<tr><td>%s</td><td>%s</td><td>' "$h_name" "$h_ip"
+printf '<form method="POST" action="/cgi-bin/luci/admin/network/dns" style="display:inline;margin:0;">'
+printf '<button type="submit" name="del_host" value="%s" class="danger">Delete</button>' "$h_name"
+printf '</form></td></tr>\n'
+done < "$HOSTS_FILE"
+
+cat << HTML
+  <tr>
+    <form method="POST" action="/cgi-bin/luci/admin/network/dns">
+      <input type="hidden" name="action" value="add">
+      <td><input type="text" name="hostname" value="" placeholder="Hostname" style="width: 340px;" required></td>
+      <td><input type="text" name="ip" value="" placeholder="IP address" style="width: 180px;" required></td>
+      <td><button type="submit" class="primary">Add</button></td>
+    </form>
+  </tr>
+</tbody>
+</table>
+<form method="POST" action="/cgi-bin/luci/admin/network/dns" class="footer-bar">
+<span class="status-line">dnsmasq active: <b>${DNS_RUNNING}</b> / hosts file: ${HOSTS_FILE}</span>
+<div>
+  <input type="hidden" name="action" value="save_apply">
+  <button type="submit" class="primary">Save &amp; Apply</button>
+</div>
+</form>
+</div>
+<footer>
+<span>Powered by LuCI Master (Debian Kathara Bridge)</span>
+<span>firewall / VLANs 10.11.10.0/24 - 10.11.40.0/24</span>
+</footer>
+</body>
+</html>
+HTML

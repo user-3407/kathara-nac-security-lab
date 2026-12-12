@@ -1,0 +1,22 @@
+
+# Private keys, certs, and local secrets
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+*.env
+.env.*
+*secret*
+*password*
+
+# Kathara runtime/shared artifacts if not meant for Git
+/shared/*.crt
+/shared/*.key
+*.bak
+
+# Archives, SQL dumps, and local backups
+shared/radius-persist/
+*.tar.gz
+*.sql
+*.bak

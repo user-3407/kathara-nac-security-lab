@@ -1,0 +1,75 @@
+#!/bin/bash
+set -e
+
+mkdir -p /var/log /tmp/log
+
+# Enable IPv4 forwarding across VLANs, RADIUS segment, and WAN
+echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null || sysctl -w net.ipv4.ip_forward=1 2>/dev/null || true
+
+# Bring up loopback, trunk interface, and VLAN 10, 20, 30, 40 sub-interfaces
+ip link set lo up
+ip link set eth0 up
+for vid in 10 20 30 40; do
+    ip link add link eth0 name "eth0.${vid}" type vlan id "${vid}" 2>/dev/null || true
+    ip link set "eth0.${vid}" up
+    ip addr replace "10.11.${vid}.1/24" dev "eth0.${vid}"
+done
+
+# Configure firewall interface on link R (10.11.50.1/29) when firewall[1]="R" is set in lab.conf
+ip link set eth1 up
+ip addr replace 10.11.50.1/29 dev eth1
+
+# Configure NAT and forwarding via iptables
+iptables -t nat -F
+iptables -F
+
+iptables -t nat -A POSTROUTING -s 10.11.0.0/16 -o "${WAN_DEV:-eth1}" -j MASQUERADE
+iptables -t nat -A PREROUTING -i eth1 -p tcp --dport 3000 -j DNAT --to-destination 10.11.20.2:3000
+
+iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -A FORWARD -s 10.11.0.0/16 -d 10.11.50.0/29 -j ACCEPT
+iptables -A FORWARD -s 10.11.50.0/29 -d 10.11.0.0/16 -j ACCEPT
+iptables -A FORWARD -s 10.11.0.0/16 -j ACCEPT
+iptables -A FORWARD -d 10.11.20.2 -p tcp --dport 3000 -j ACCEPT
+
+        --bind-interfaces \
+        --except-interface=lo \
+        --interface=eth0.10 \
+        --interface=eth0.20 \
+        --interface=eth0.30 \
+        --interface=eth0.40 \
+        --listen-address=10.11.10.1 \
+        --listen-address=10.11.20.1 \
+        --listen-address=10.11.30.1 \
+        --listen-address=10.11.40.1 \
+        --dhcp-range=eth0.10,10.11.10.100,10.11.10.200,12h \
+        --dhcp-range=eth0.20,10.11.20.100,10.11.20.200,12h \
+        --dhcp-range=eth0.30,10.11.30.100,10.11.30.200,12h \
+        --dhcp-range=eth0.40,10.11.40.100,10.11.40.200,12h \
+        --dhcp-option=eth0.10,option:router,10.11.10.1 \
+        --dhcp-option=eth0.20,option:router,10.11.20.1 \
+        --dhcp-option=eth0.30,option:router,10.11.30.1 \
+        --dhcp-option=eth0.40,option:router,10.11.40.1 \
+        --dhcp-option=option:dns-server,8.8.8.8,1.1.1.1 \
+fi
+
+echo "Debian firewall configured successfully (VLANs 10, 20, 30, 40 + RADIUS 10.11.50.1/29)"
+mkdir -p /var/www/cgi-bin/luci/admin/network /var/run /tmp
+if [ -f /shared/luci-dns-cgi ]; then
+cp /shared/luci-dns-cgi /var/www/cgi-bin/luci/admin/network/dns
+chmod +x /var/www/cgi-bin/luci/admin/network/dns
+fi
+--interface=eth0.10 --interface=eth0.20 --interface=eth0.30 --interface=eth0.40 \
+--listen-address=10.11.10.1 --listen-address=10.11.20.1 --listen-address=10.11.30.1 --listen-address=10.11.40.1 \
+--dhcp-range=eth0.10,10.11.10.100,10.11.10.200,12h \
+--dhcp-range=eth0.20,10.11.20.100,10.11.20.200,12h \
+--dhcp-range=eth0.30,10.11.30.100,10.11.30.200,12h \
+--dhcp-range=eth0.40,10.11.40.100,10.11.40.200,12h \
+--dhcp-option=eth0.10,option:router,10.11.10.1 \
+--dhcp-option=eth0.20,option:router,10.11.20.1 \
+--dhcp-option=eth0.30,option:router,10.11.30.1 \
+--dhcp-option=eth0.40,option:router,10.11.40.1 \
+--dhcp-option=option:dns-server,8.8.8.8,1.1.1.1 \
+
+iptables -t nat -C POSTROUTING -s 10.11.0.0/16 -o eth2 -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.11.0.0/16 -o eth2 -j MASQUERADE
+iptables -t nat -D POSTROUTING -s 10.11.0.0/16 -o eth1 -j MASQUERADE 2>/dev/null || true

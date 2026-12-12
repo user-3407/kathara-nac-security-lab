@@ -1,0 +1,46 @@
+#!/bin/bash
+
+ip link set lo up 2>/dev/null || true
+ip link set eth0 up 2>/dev/null || true
+ip addr replace 10.11.50.2/24 dev eth0 2>/dev/null || true
+
+CONF=/etc/freeradius/3.0
+LOG=/var/log/freeradius/freeradius-nac.log
+
+rm -f "$CONF/mods-enabled/sql"
+
+for SITE in default inner-tunnel; do
+    if [ -f "$CONF/sites-enabled/$SITE" ]; then
+        sed -i -E 's/^([[:space:]]*)#[[:space:]]*(files|pap)[[:space:]]*$/\1\2/' "$CONF/sites-enabled/$SITE"
+    fi
+done
+
+if [ -f "$CONF/mods-enabled/eap" ]; then
+    sed -i -E 's/^([[:space:]]*)default_eap_type\s*=.*/\1default_eap_type = ttls/' "$CONF/mods-enabled/eap"
+    sed -i -E 's/^([[:space:]]*)tls_min_version\s*=\s*"[^"]*"/\1tls_min_version = "1.2"/' "$CONF/mods-enabled/eap"
+    sed -i -E 's/^([[:space:]]*)tls_max_version\s*=\s*"[^"]*"/\1tls_max_version = "1.3"/' "$CONF/mods-enabled/eap"
+    awk '
+      BEGIN { in_ttls = 0; done = 0 }
+      /^[[:space:]]*ttls[[:space:]]*\{/ { in_ttls = 1 }
+      in_ttls && !done && /^[[:space:]]*default_eap_type[[:space:]]*=/ {
+        sub(/=[[:space:]]*[^[:space:]]+/, "= pap")
+        done = 1
+      }
+      in_ttls && /^[[:space:]]*\}/ { in_ttls = 0 }
+      { print }
+    ' "$CONF/mods-enabled/eap" > "$CONF/mods-enabled/eap.tmp" && mv "$CONF/mods-enabled/eap.tmp" "$CONF/mods-enabled/eap"
+fi
+
+if [ -f "$CONF/mods-config/files/authorize" ]; then
+    grep -q '^Orzuyev ' "$CONF/mods-config/files/authorize" || \
+        sed -i '1i Orzuyev Cleartext-Password := "CHANGE_ME_PASSWORD"\n' "$CONF/mods-config/files/authorize"
+fi
+
+mkdir -p /var/log/freeradius
+chown -R freerad:freerad /var/log/freeradius 2>/dev/null || true
+rm -f "$LOG"
+touch "$LOG"
+chown freerad:freerad "$LOG" 2>/dev/null || true
+
+freeradius -XC >>"$LOG" 2>&1
+freeradius -l "$LOG" >>"$LOG" 2>&1
